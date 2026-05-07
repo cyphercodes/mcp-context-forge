@@ -43,7 +43,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
     CSP Implementation:
     - Uses cryptographically secure nonces (secrets.token_urlsafe(16))
-    - No unsafe-inline or unsafe-eval directives
+    - No unsafe-inline or unsafe-eval directives in script-src (pentesting compliance)
+    - style-src retains 'unsafe-inline' for Alpine.js dynamic inline styles (documented trade-off)
     - Nonce stored in request.state.csp_nonce for template access
     - Inline scripts must include nonce="{{ csp_nonce(request) }}" attribute
 

@@ -31,6 +31,7 @@ window.__obsExecAndStrip = function(html) {
     if (code) {
       try {
         var s = document.createElement('script');
+        s.nonce = window.CSP_NONCE;
         s.text = code;
         document.head.appendChild(s);
         s.remove();

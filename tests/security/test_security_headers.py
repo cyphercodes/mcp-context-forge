@@ -188,6 +188,91 @@ class TestSecurityHeaders:
             "'unsafe-hashes' without accompanying hash values is a no-op and should be removed"
         )
 
+    def test_csp_style_src_unsafe_inline_retention(self, client: TestClient):
+        """Test that style-src retains 'unsafe-inline' for Alpine.js compatibility.
+
+        This verifies the intentional security trade-off documented in the CSP implementation:
+        - style-src MUST contain 'unsafe-inline' (Alpine.js requirement)
+        - script-src MUST NOT contain 'unsafe-inline' (pentesting requirement)
+
+        This test locks in the deliberate exception and prevents accidental removal.
+        """
+        # Standard
+        import re
+
+        response = client.get("/health")
+        assert response.status_code == 200
+
+        csp_header = response.headers.get("Content-Security-Policy", "")
+        assert csp_header, "CSP header must be present"
+
+        # Extract style-src directive
+        style_src_match = re.search(r"style-src ([^;]+)", csp_header)
+        assert style_src_match, "CSP must contain style-src directive"
+        style_src = style_src_match.group(1)
+
+        # Verify 'unsafe-inline' is present in style-src (Alpine.js requirement)
+        assert "'unsafe-inline'" in style_src, (
+            "style-src must contain 'unsafe-inline' for Alpine.js dynamic inline styles. "
+            "This is an intentional security trade-off documented in security_headers.py:381-383"
+        )
+
+        # Verify script-src does NOT contain 'unsafe-inline' (pentesting requirement)
+        script_src_match = re.search(r"script-src ([^;]+)", csp_header)
+        assert script_src_match, "CSP must contain script-src directive"
+        script_src = script_src_match.group(1)
+
+        assert "'unsafe-inline'" not in script_src, (
+            "script-src must NOT contain 'unsafe-inline' (pentesting compliance requirement)"
+        )
+
+    def test_template_script_tags_have_nonces(self):
+        """Test that all <script> tags in templates include nonce attributes.
+
+        This test scans the admin.html template for inline <script> blocks and verifies
+        that each one includes the nonce="{{ csp_nonce(request) }}" attribute.
+
+        This prevents regressions where new inline scripts are added without CSP nonces,
+        which would be silently blocked by browsers under strict CSP.
+
+        Note: This test only checks the main admin.html template. Observability partials
+        are dynamically loaded and use window.CSP_NONCE for script injection.
+        """
+        # Standard
+        import re
+        from pathlib import Path
+
+        # Find the admin.html template
+        template_path = Path(__file__).parent.parent.parent / "mcpgateway" / "templates" / "admin.html"
+        assert template_path.exists(), f"Template not found: {template_path}"
+
+        with open(template_path, "r", encoding="utf-8") as f:
+            template_content = f.read()
+
+        # Find all <script> tags (both opening tags and self-closing)
+        # Pattern matches: <script ...> or <script ... />
+        script_tag_pattern = re.compile(r'<script\b[^>]*>', re.IGNORECASE)
+        script_tags = script_tag_pattern.findall(template_content)
+
+        # Filter out external scripts (those with src attribute)
+        inline_scripts = [
+            tag for tag in script_tags
+            if 'src=' not in tag.lower()
+        ]
+
+        # Check each inline script has a nonce attribute
+        missing_nonces = []
+        for tag in inline_scripts:
+            # Check for nonce="{{ csp_nonce(request) }}" or nonce='{{ csp_nonce(request) }}'
+            if 'nonce="{{' not in tag and "nonce='{{" not in tag:
+                missing_nonces.append(tag)
+
+        assert not missing_nonces, (
+            f"Found {len(missing_nonces)} inline <script> tag(s) without CSP nonces in admin.html. "
+            f"All inline scripts must include nonce=\"{{{{ csp_nonce(request) }}}}\" attribute. "
+            f"Missing nonces in:\n" + "\n".join(missing_nonces[:5])  # Show first 5
+        )
+
 
 class TestCORSConfiguration:
     """Test CORS configuration and behavior."""

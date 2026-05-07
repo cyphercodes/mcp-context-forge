@@ -328,6 +328,8 @@
       // This allows hx-on:* attributes to work with strict CSP
       window.htmxConfig = window.htmxConfig || {};
       window.htmxConfig.inlineScriptNonce = "{{ csp_nonce(request) }}";
+      // Expose CSP nonce globally for dynamic script injection (observability partials)
+      window.CSP_NONCE = "{{ csp_nonce(request) }}";
     </script>
     <script src="{{ root_path }}/static/{{ bundle_js }}"></script>
     {% if is_admin %}
