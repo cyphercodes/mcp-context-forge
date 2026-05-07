@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # pylint: disable=wrong-import-position, import-outside-toplevel, no-name-in-module
 """Location: ./mcpgateway/main.py
-Copyright 2025
+Copyright 2026
 SPDX-License-Identifier: Apache-2.0
 Authors: Mihai Criveti
 
@@ -46,6 +46,7 @@ import uuid
 import warnings
 
 # Third-Party
+from cpex.framework import HttpHookType, PluginError, PluginViolationError, PromptHookType, ResourceHookType
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request, status, WebSocket, WebSocketDisconnect
 from fastapi.background import BackgroundTasks
 from fastapi.exception_handlers import request_validation_exception_handler as fastapi_default_validation_handler
@@ -106,20 +107,15 @@ from mcpgateway.middleware.security_headers import SecurityHeadersMiddleware
 from mcpgateway.middleware.token_scoping import token_scoping_middleware
 from mcpgateway.middleware.validation_middleware import ValidationMiddleware
 from mcpgateway.observability import init_telemetry, OpenTelemetryRequestMiddleware, otel_tracing_enabled
-from mcpgateway.plugins.framework import (
+from mcpgateway.plugins import (
     enable_plugins,
     get_plugin_manager,
-    HttpHookType,
     init_plugin_manager_factory,
-    PluginError,
-    PluginViolationError,
-    PromptHookType,
-    ResourceHookType,
     shutdown_plugin_manager_factory,
     start_plugin_invalidation_listener,
     stop_plugin_invalidation_listener,
 )
-from mcpgateway.plugins.framework.constants import PLUGIN_VIOLATION_CODE_MAPPING, PluginViolationCode, VALID_HTTP_STATUS_CODES
+from mcpgateway.plugins.violation_codes import PLUGIN_VIOLATION_CODE_MAPPING, PluginViolationCode, VALID_HTTP_STATUS_CODES
 from mcpgateway.routers.server_well_known import router as server_well_known_router
 from mcpgateway.routers.well_known import router as well_known_router
 from mcpgateway.schemas import (
@@ -201,7 +197,15 @@ from mcpgateway.utils.redis_isready import wait_for_redis_ready
 from mcpgateway.utils.retry_manager import ResilientHttpClient
 from mcpgateway.utils.token_scoping import validate_server_access
 from mcpgateway.utils.trace_context import clear_trace_context, set_trace_context_from_teams, set_trace_session_id
-from mcpgateway.utils.verify_credentials import extract_websocket_bearer_token, is_proxy_auth_trust_active, require_admin_auth, require_docs_auth_override, verify_jwt_token
+from mcpgateway.utils.verify_credentials import (
+    _resolve_auth_header_name,
+    extract_websocket_bearer_token,
+    get_auth_header_value,
+    is_proxy_auth_trust_active,
+    require_admin_auth,
+    require_docs_auth_override,
+    verify_jwt_token,
+)
 from mcpgateway.validation.jsonrpc import JSONRPCError
 from mcpgateway.version import router as version_router
 
@@ -1296,7 +1300,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # modules can reach Redis without importing mcpgateway.utils directly
     # (isolation enforced by scripts/pre-commit/check_framework_imports.py).
     # First-Party
-    from mcpgateway.plugins.framework._redis import set_shared_redis_provider  # pylint: disable=import-outside-toplevel
+    from mcpgateway.plugins._redis import set_shared_redis_provider  # pylint: disable=import-outside-toplevel
 
     set_shared_redis_provider(get_redis_client)
 
@@ -1426,7 +1430,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 init_exc,
             )
             # First-Party
-            from mcpgateway.plugins.framework import mark_factory_init_degraded  # pylint: disable=import-outside-toplevel
+            from mcpgateway.plugins import mark_factory_init_degraded  # pylint: disable=import-outside-toplevel
 
             mark_factory_init_degraded()
 
@@ -1456,7 +1460,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Wire observability adapter to plugin manager if observability is enabled
         if settings.observability_enabled and _service is not None:  # pylint: disable=possibly-used-before-assignment
             # First-Party
-            from mcpgateway.plugins.framework import set_global_observability  # pylint: disable=import-outside-toplevel
+            from mcpgateway.plugins import set_global_observability  # pylint: disable=import-outside-toplevel
             from mcpgateway.plugins.observability_adapter import ObservabilityServiceAdapter  # pylint: disable=import-outside-toplevel
 
             set_global_observability(ObservabilityServiceAdapter(service=_service))
@@ -2193,8 +2197,8 @@ async def plugin_violation_exception_handler(_request: Request, exc: PluginViola
                      otherwise defaults to 200 for JSON-RPC compliance.
 
     Examples:
-        >>> from mcpgateway.plugins.framework import PluginViolationError
-        >>> from mcpgateway.plugins.framework.models import PluginViolation
+        >>> from cpex.framework import PluginViolationError
+        >>> from cpex.framework.models import PluginViolation
         >>> from fastapi import Request
         >>> import asyncio
         >>> import json
@@ -2276,8 +2280,8 @@ async def plugin_exception_handler(_request: Request, exc: PluginError):
         JSONResponse: A 200 response with error details in JSON-RPC format.
 
     Examples:
-        >>> from mcpgateway.plugins.framework import PluginError
-        >>> from mcpgateway.plugins.framework.models import PluginErrorModel
+        >>> from cpex.framework import PluginError
+        >>> from cpex.framework.models import PluginErrorModel
         >>> from fastapi import Request
         >>> import asyncio
         >>> import json
@@ -2435,7 +2439,7 @@ class DocsAuthMiddleware(BaseHTTPMiddleware):
 
         if is_protected:
             try:
-                token = request.headers.get("Authorization")
+                token = get_auth_header_value(request.headers)
                 cookie_token = request.cookies.get("jwt_token")
 
                 # Use dedicated docs authentication that bypasses global auth settings
@@ -2538,15 +2542,18 @@ class AdminAuthMiddleware(BaseHTTPMiddleware):
 
         # For protected admin routes, verify admin status
         try:
-            token = request.headers.get("Authorization")
+            token = get_auth_header_value(request.headers)
             cookie_token = request.cookies.get("jwt_token") or request.cookies.get("access_token")
 
-            # Extract token from header or cookie
+            # Extract token from header or cookie. Bearer scheme matched
+            # case-insensitively to align with ConfigurableHTTPBearer.
             jwt_token = None
             if cookie_token:
                 jwt_token = cookie_token
-            elif token and token.startswith("Bearer "):
-                jwt_token = token.split(" ", 1)[1]
+            elif token:
+                scheme, _, credentials_value = token.partition(" ")
+                if scheme.lower() == "bearer" and credentials_value:
+                    jwt_token = credentials_value.strip() or None
 
             username = None
             token_teams = None
@@ -4049,7 +4056,7 @@ async def sse_endpoint(request: Request, server_id: str, db: Session = Depends(g
         # Extract auth token from request (header OR cookie, like get_current_user_with_permissions)
         # MUST be computed BEFORE create_sse_response to avoid race condition (Finding 1)
         auth_token = None
-        auth_header = request.headers.get("authorization", "")
+        auth_header = get_auth_header_value(request.headers) or ""
         if auth_header.lower().startswith("bearer "):
             auth_token = auth_header[7:]
         elif hasattr(request, "cookies") and request.cookies:
@@ -10483,10 +10490,14 @@ async def _handle_rpc_authenticated(request: Request, db: Session, user):
                     result = result.model_dump(by_alias=True, exclude_none=True)
             except (PluginError, PluginViolationError):
                 raise
-            except Exception:
-                # Log error and return invalid method
+            except ToolNotFoundError:
+                # Method name not registered as a tool → spec-mandated -32601
                 logger.error("Method not found: %s", method)
-                raise JSONRPCError(-32000, "Invalid method", params)
+                raise JSONRPCError(-32601, f"Method not found: {method}", {})
+            except Exception as exc:
+                # Truly unexpected error during handling → -32603
+                logger.error("Unexpected error invoking method %s: %s", method, exc)
+                raise JSONRPCError(-32603, "Internal error", {})
 
         return {"jsonrpc": "2.0", "result": result, "id": req_id}
 
@@ -10627,10 +10638,12 @@ async def websocket_endpoint(websocket: WebSocket):
                 data = await websocket.receive_text()
                 client_args = {"timeout": settings.federation_timeout, "verify": internal_loopback_verify()}
 
-                # Build headers for /rpc request - forward auth credentials
+                # Build headers for /rpc request - forward auth credentials.
+                # Use the configured AUTH_HEADER_NAME so ConfigurableHTTPBearer in
+                # the loopback target finds the JWT.
                 rpc_headers: Dict[str, str] = {"Content-Type": "application/json"}
                 if auth_token:
-                    rpc_headers["Authorization"] = f"Bearer {auth_token}"
+                    rpc_headers[_resolve_auth_header_name(settings)] = f"Bearer {auth_token}"
                 if proxy_user:
                     rpc_headers[settings.proxy_user_header] = proxy_user
                 # Forward passthrough headers captured from the WebSocket handshake (see #3640).
@@ -10711,7 +10724,7 @@ async def utility_sse_endpoint(request: Request, user=Depends(get_current_user_w
 
         # Extract auth token from request (header OR cookie, like get_current_user_with_permissions)
         auth_token = None
-        auth_header = request.headers.get("authorization", "")
+        auth_header = get_auth_header_value(request.headers) or ""
         if auth_header.lower().startswith("bearer "):
             auth_token = auth_header[7:]
         elif hasattr(request, "cookies") and request.cookies:

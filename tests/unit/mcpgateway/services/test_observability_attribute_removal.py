@@ -9,7 +9,7 @@ SPDX-License-Identifier: Apache-2.0
 import pytest
 from unittest.mock import MagicMock, patch
 
-from mcpgateway.plugins.framework import GlobalContext, PluginContext
+from cpex.framework import GlobalContext, PluginContext
 from mcpgateway.services.observability_service import ObservabilityService
 
 
@@ -165,7 +165,7 @@ async def test_observability_combined_mapping_and_removal():
         }
 
         # Simulate mapping first
-        from mcpgateway.plugins.framework.utils import apply_attribute_mapping
+        from mcpgateway.plugins.utils import apply_attribute_mapping
         attribute_mapping = context.global_context.state.get("span_attribute_mapping", {})
         if attribute_mapping:
             attributes = apply_attribute_mapping(attributes, attribute_mapping)

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Location: ./mcpgateway/config.py
-Copyright 2025
+Copyright 2026
 SPDX-License-Identifier: Apache-2.0
 Authors: Mihai Criveti, Manav Gupta
 
@@ -68,8 +68,11 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 # Only configure basic logging if no handlers exist yet
 # This prevents conflicts with LoggingService while ensuring config logging works
 if not logging.getLogger().handlers:
+    # Respect LOG_LEVEL environment variable for early logging configuration
+    log_level_str = os.getenv("LOG_LEVEL", "INFO").upper()
+    log_level = getattr(logging, log_level_str, logging.INFO)
     logging.basicConfig(
-        level=logging.INFO,
+        level=log_level,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
     )
@@ -324,6 +327,44 @@ class Settings(BaseSettings):
     )
 
     # Authentication
+    auth_header_name: str = Field(
+        default="Authorization",
+        description="HTTP header name for JWT authentication. Use 'Authorization' (default) or alternative like 'X-MCP-Gateway-Auth' to avoid header collision with downstream servers.",
+    )
+
+    @field_validator("auth_header_name")
+    @classmethod
+    def validate_auth_header_name(cls, v: str) -> str:
+        """Validate the auth header name is a syntactically valid HTTP token.
+
+        RFC 7230 limits header field names to a "token" (visible ASCII without
+        separators). We reject empty strings, whitespace-only values, and any
+        characters that could enable header smuggling (CR/LF, NUL, spaces, or
+        the HTTP separator characters), and fall back to ``Authorization`` when
+        the value is unset.
+
+        Args:
+            v: Raw configured value.
+
+        Returns:
+            The cleaned header name.
+
+        Raises:
+            ValueError: When the value is not a valid HTTP token.
+        """
+        if v is None:
+            return "Authorization"
+        cleaned = str(v).strip()
+        if not cleaned:
+            return "Authorization"
+        # RFC 7230 token = 1*tchar; tchar = "!" / "#" / "$" / "%" / "&" / "'"
+        # / "*" / "+" / "-" / "." / "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA
+        if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+\-.^_`|~]+", cleaned):
+            raise ValueError(
+                f"AUTH_HEADER_NAME '{v}' is not a valid HTTP header token "
+                "(RFC 7230). Use only ASCII letters, digits, and !#$%&'*+-.^_`|~."
+            )
+        return cleaned
     basic_auth_user: str = "admin"
     basic_auth_password: SecretStr = Field(default=SecretStr("changeme"))
     jwt_algorithm: str = "HS256"
@@ -2923,8 +2964,8 @@ class LazySettingsWrapper:
         Returns:
             The plugin framework settings wrapper.
         """
-        # First-Party
-        from mcpgateway.plugins.framework.settings import settings as _plugin_settings  # pylint: disable=import-outside-toplevel
+        # Third-Party
+        from cpex.framework.settings import settings as _plugin_settings  # pylint: disable=import-outside-toplevel
 
         return _plugin_settings
 

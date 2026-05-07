@@ -28,12 +28,12 @@ mcpgateway/                 # Core FastAPI application
 ├── routers/                # HTTP endpoint definitions (19 routers)
 ├── middleware/             # Cross-cutting concerns (16 middleware)
 ├── transports/             # Protocol implementations (SSE, WebSocket, stdio, streamable HTTP)
-├── plugins/                # Plugin framework infrastructure
+├── plugins/                # Plugin integration (uses cpex external package)
 └── alembic/                # Database migrations
 
 tests/                      # Test suite (see tests/AGENTS.md)
 plugins/                    # Plugin implementations (see plugins/AGENTS.md)
-plugin_templates/           # Starter templates for building new plugins
+plugins_rust/               # Rust plugin implementations for performance-sensitive paths
 charts/                     # Helm charts (see charts/AGENTS.md)
 docs/                       # Architecture and usage documentation (see docs/AGENTS.md)
 a2a-agents/                 # A2A agent implementations (used for testing/examples)
@@ -301,6 +301,63 @@ make test
 
 - **"Multiple heads are present"**: Your `down_revision` points to wrong parent. Fix by updating to actual current head.
 - **"Target database is not up to date"**: Run `alembic upgrade head` first.
+
+### Hermetic Downgrade: Config Snapshot Pattern
+
+Any migration whose `downgrade()` logic depends on runtime configuration (i.e., reads from
+`mcpgateway.config.settings`) **must** snapshot those values into `migration_metadata` during
+`upgrade()` and read them back during `downgrade()`. This makes the migration hermetic —
+its behaviour is determined by database state, not the current environment.
+
+```python
+from mcpgateway.config import settings
+from sqlalchemy import inspect, text
+
+REVISION = "your_revision_id"
+
+def upgrade() -> None:
+    bind = op.get_bind()
+    # ... schema changes ...
+
+    # Snapshot any settings values used in downgrade
+    if "migration_metadata" in inspect(bind).get_table_names():
+        bind.execute(
+            text(
+                "INSERT INTO migration_metadata (revision, key, value, created_at) "
+                "VALUES (:rev, :key, :val, CURRENT_TIMESTAMP) "
+                "ON CONFLICT (revision, key) DO UPDATE SET value = excluded.value"
+            ),
+            {"rev": REVISION, "key": "some_setting", "val": settings.some_setting},
+        )
+
+def downgrade() -> None:
+    bind = op.get_bind()
+
+    # Read from snapshot; fall back to live settings only if table is absent
+    # (pre-existing DB that was upgraded before this pattern was introduced)
+    cfg = {}
+    if "migration_metadata" in inspect(bind).get_table_names():
+        rows = bind.execute(
+            text("SELECT key, value FROM migration_metadata WHERE revision = :rev"),
+            {"rev": REVISION},
+        ).all()
+        cfg = {r[0]: r[1] for r in rows}
+
+    some_setting = cfg.get("some_setting") or settings.some_setting
+
+    # ... use some_setting for downgrade logic ...
+
+    # Clean up snapshot rows
+    if "migration_metadata" in inspect(bind).get_table_names():
+        bind.execute(
+            text("DELETE FROM migration_metadata WHERE revision = :rev"),
+            {"rev": REVISION},
+        )
+```
+
+**Rule:** If your migration imports `settings` and uses it in `downgrade()`, you must follow this
+pattern. Migrations that only use `settings` in `upgrade()` (e.g., for seeding initial data) are
+exempt.
 
 ## Coding Standards
 

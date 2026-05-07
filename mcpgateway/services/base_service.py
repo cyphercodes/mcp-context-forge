@@ -1,7 +1,14 @@
+# -*- coding: utf-8 -*-
 # Copyright (c) 2025 IBM Corp. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Abstract base class for services with visibility-filtered listing."""
+"""Location: ./mcpgateway/services/base_service.py
+Copyright 2026
+SPDX-License-Identifier: Apache-2.0
+Authors: Mihai Criveti
+
+Abstract base class for services with visibility-filtered listing.
+"""
 
 # Standard
 from abc import ABC
@@ -15,7 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 
 # First-Party
-from mcpgateway.plugins.framework import get_plugin_manager
+from mcpgateway.plugins import get_plugin_manager
 from mcpgateway.services.team_management_service import TeamManagementService
 from mcpgateway.utils.admin_check import is_user_admin
 
